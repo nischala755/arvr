@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quantum Supreme VR - Oculus Quest Compatible</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Arial', sans-serif;
+            background: #000;
+            color: #fff;
+            overflow: hidden;
+        }
+
+        #info {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 15px;
+            border-radius: 10px;
+            border: 2px solid #00d4ff;
+            z-index: 100;
+            max-width: 400px;
+        }
+
+        #vrButton {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 20px 40px;
+            font-size: 20px;
+            font-weight: bold;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border: none;
+            border-radius: 50px;
+            color: white;
+            cursor: pointer;
+            z-index: 100;
+            box-shadow: 0 10px 30px rgba(102, 126, 234, 0.6);
+            transition: all 0.3s;
+        }
+
+        #vrButton:hover {
+            transform: translateX(-50%) scale(1.05);
+            box-shadow: 0 15px 40px rgba(102, 126, 234, 0.8);
+        }
+
+        #vrButton:disabled {
+            background: #666;
+            cursor: not-allowed;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+        }
+
+        .instruction {
+            background: rgba(0, 212, 255, 0.2);
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 5px;
+            border-left: 3px solid #00d4ff;
+        }
+    </style>
+</head>
+<body>
+    <div id="info">
+        <h2 style="color: #00d4ff; margin-bottom: 10px;">🥽 Quantum VR Mode</h2>
+        <div class="instruction">
+            <strong>Desktop Mode:</strong><br>
+            • H/X/Y/Z - Apply quantum gates<br>
+            • M - Measure qubits<br>
+            • A - Add qubit<br>
+            • R - Reset circuit
+        </div>
+        <div class="instruction">
+            <strong>VR Mode:</strong><br>
+            • Point at qubits with controllers<br>
+            • Trigger to select/apply gates<br>
+            • Grip to teleport<br>
+            • Menu button for options
+        </div>
+        <p style="color: #888; font-size: 12px; margin-top: 10px;">
+            Status: <span id="status">Initializing...</span>
+        </p>
+    </div>
+
+    <button id="vrButton">ENTER VR</button>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script type="module">
+        // Import WebXR VR Button
+        import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/jsm/webxr/VRButton.js';
+        import { XRControllerModelFactory } from 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/jsm/webxr/XRControllerModelFactory.js';
+
+        class QuantumVRSimulator {
+            constructor() {
+                this.scene = null;
+                this.camera = null;
+                this.renderer = null;
+                this.qubits = [];
+                this.controllers = [];
+                this.raycaster = new THREE.Raycaster();
+                this.tempMatrix = new THREE.Matrix4();
+                this.selectedQubit = null;
+                this.gateMenu = null;
+                
+                this.init();
+            }
+
+            init() {
+                this.setupScene();
+                this.setupVR();
+                this.addInitialQubits();
+                this.setupControllers();
+                this.setupKeyboardControls();
+                this.animate();
+                
+                document.getElementById('status').textContent = 'Ready';
+                document.getElementById('status').style.color = '#00ff00';
+            }
+
+            setupScene() {
+                // Scene
+                this.scene = new THREE.Scene();
+                this.scene.background = new THREE.Color(0x000510);
+                this.scene.fog = new THREE.FogExp2(0x000510, 0.015);
+
+                // Camera
+                this.camera = new THREE.PerspectiveCamera(
+                    75,
+                    window.innerWidth / window.innerHeight,
+                    0.1,
+                    1000
+                );
+                this.camera.position.set(0, 1.6, 3); // Eye level for VR
+
+                // Renderer with WebXR
+                this.renderer = new THREE.WebGLRenderer({ antialias: true });
+                this.renderer.setPixelRatio(window.devicePixelRatio);
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+                this.renderer.xr.enabled = true; // Enable WebXR
+                document.body.appendChild(this.renderer.domElement);
+
+                // Lighting
+                const ambientLight = new THREE.AmbientLight(0x404040, 2);
+                this.scene.add(ambientLight);
+
+                const lights = [
+                    { color: 0x00d4ff, pos: [5, 5, 5] },
+                    { color: 0xff00ff, pos: [-5, 3, -5] },
+                    { color: 0x00ff00, pos: [0, 5, 0] }
+                ];
+
+                lights.forEach(({ color, pos }) => {
+                    const light = new THREE.PointLight(color, 2, 50);
+                    light.position.set(...pos);
+                    this.scene.add(light);
+                });
+
+                // Floor grid
+                const gridHelper = new THREE.GridHelper(20, 20, 0x00d4ff, 0x1a1a2e);
+                gridHelper.position.y = 0;
+                this.scene.add(gridHelper);
+
+                // Reference room for VR
+                this.createVRRoom();
+
+                // Window resize
+                window.addEventListener('resize', () => this.onWindowResize());
+            }
+
+            createVRRoom() {
+                // Create a visual reference for VR space
+                const roomGeometry = new THREE.BoxGeometry(10, 5, 10);
+                const edges = new THREE.EdgesGeometry(roomGeometry);
+                const lineMaterial = new THREE.LineBasicMaterial({ 
+                    color: 0x00d4ff, 
+                    transparent: true, 
+                    opacity: 0.3 
+                });
+                const room = new THREE.LineSegments(edges, lineMaterial);
+                room.position.y = 2.5;
+                this.scene.add(room);
+
+                // Add info panel in VR space
+                this.createInfoPanel();
+            }
+
+            createInfoPanel() {
+                const canvas = document.createElement('canvas');
+                canvas.width = 512;
+                canvas.height = 256;
+                const ctx = canvas.getContext('2d');
+                
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(0, 0, 512, 256);
+                
+                ctx.fillStyle = '#00d4ff';
+                ctx.font = 'bold 40px Arial';
+                ctx.fillText('Quantum VR Simulator', 20, 50);
+                
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '24px Arial';
+                ctx.fillText('Point & Click to interact', 20, 100);
+                ctx.fillText('Qubits: 0', 20, 140);
+                ctx.fillText('Gates Applied: 0', 20, 180);
+
+                const texture = new THREE.CanvasTexture(canvas);
+                const panelMaterial = new THREE.MeshBasicMaterial({ 
+                    map: texture, 
+                    side: THREE.DoubleSide 
+                });
+                const panelGeometry = new THREE.PlaneGeometry(2, 1);
+                const panel = new THREE.Mesh(panelGeometry, panelMaterial);
+                panel.position.set(0, 3, -4);
+                this.scene.add(panel);
+                
+                this.infoPanel = { canvas, ctx, texture, mesh: panel };
+            }
+
+            updateInfoPanel() {
+                const ctx = this.infoPanel.ctx;
+                const canvas = this.infoPanel.canvas;
+                
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(0, 0, 512, 256);
+                
+                ctx.fillStyle = '#00d4ff';
+                ctx.font = 'bold 40px Arial';
+                ctx.fillText('Quantum VR Simulator', 20, 50);
+                
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '24px Arial';
+                ctx.fillText('Point & Click to interact', 20, 100);
+                ctx.fillText(`Qubits: ${this.qubits.length}`, 20, 140);
+                ctx.fillText(`Selected: ${this.selectedQubit ? 'Yes' : 'None'}`, 20, 180);
+                
+                this.infoPanel.texture.needsUpdate = true;
+            }
+
+            setupVR() {
+                // Add VR button
+                const vrButton = VRButton.createButton(this.renderer);
+                vrButton.style.cssText = `
+                    position: absolute;
+                    bottom: 30px;
+                    left: 50%;
+                    transform: translateX(-50%);
+                    padding: 20px 40px;
+                    font-size: 20px;
+                    font-weight: bold;
+                    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                    border: none;
+                    border-radius: 50px;
+                    color: white;
+                    cursor: pointer;
+                    z-index: 100;
+                `;
+                document.body.appendChild(vrButton);
+
+                // Hide custom button
+                document.getElementById('vrButton').style.display = 'none';
+
+                // Session events
+                this.renderer.xr.addEventListener('sessionstart', () => {
+                    console.log('VR Session Started');
+                    document.getElementById('info').style.display = 'none';
+                });
+
+                this.renderer.xr.addEventListener('sessionend', () => {
+                    console.log('VR Session Ended');
+                    document.getElementById('info').style.display = 'block';
+                });
+            }
+
+            setupControllers() {
+                const controllerModelFactory = new XRControllerModelFactory();
+
+                // Controller 0 (Right hand typically)
+                const controller0 = this.renderer.xr.getController(0);
+                controller0.addEventListener('selectstart', () => this.onSelectStart(0));
+                controller0.addEventListener('selectend', () => this.onSelectEnd(0));
+                this.scene.add(controller0);
+
+                const grip0 = this.renderer.xr.getControllerGrip(0);
+                grip0.add(controllerModelFactory.createControllerModel(grip0));
+                this.scene.add(grip0);
+
+                // Controller 1 (Left hand typically)
+                const controller1 = this.renderer.xr.getController(1);
+                controller1.addEventListener('selectstart', () => this.onSelectStart(1));
+                controller1.addEventListener('selectend', () => this.onSelectEnd(1));
+                this.scene.add(controller1);
+
+                const grip1 = this.renderer.xr.getControllerGrip(1);
+                grip1.add(controllerModelFactory.createControllerModel(grip1));
+                this.scene.add(grip1);
+
+                // Add ray visualization
+                const geometry = new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(0, 0, 0),
+                    new THREE.Vector3(0, 0, -1)
+                ]);
+                const material = new THREE.LineBasicMaterial({ color: 0x00d4ff });
+                
+                const line0 = new THREE.Line(geometry, material);
+                line0.scale.z = 5;
+                controller0.add(line0);
+
+                const line1 = new THREE.Line(geometry, material);
+                line1.scale.z = 5;
+                controller1.add(line1);
+
+                this.controllers = [
+                    { controller: controller0, grip: grip0, line: line0 },
+                    { controller: controller1, grip: grip1, line: line1 }
+                ];
+            }
+
+            onSelectStart(controllerIndex) {
+                const controller = this.controllers[controllerIndex].controller;
+                
+                // Raycast from controller
+                this.tempMatrix.identity().extractRotation(controller.matrixWorld);
+                this.raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+                this.raycaster.ray.direction.set(0, 0, -1).applyMatrix4(this.tempMatrix);
+
+                // Check intersections with qubits
+                const intersectables = this.qubits.map(q => q.group);
+                const intersects = this.raycaster.intersectObjects(intersectables, true);
+
+                if (intersects.length > 0) {
+                    // Find which qubit was hit
+                    for (let i = 0; i < this.qubits.length; i++) {
+                        if (this.qubits[i].group === intersects[0].object.parent) {
+                            this.selectQubit(i);
+                            this.applyRandomGate(i);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            onSelectEnd(controllerIndex) {
+                // Handle release
+            }
+
+            createQubit() {
+                const group = new THREE.Group();
+                
+                // Main sphere
+                const sphereGeometry = new THREE.SphereGeometry(0.3, 32, 32);
+                const sphereMaterial = new THREE.MeshPhongMaterial({
+                    color: 0x00d4ff,
+                    emissive: 0x00d4ff,
+                    emissiveIntensity: 0.5,
+                    transparent: true,
+                    opacity: 0.9
+                });
+                const sphere = new THREE.Mesh(sphereGeometry, sphereMaterial);
+                group.add(sphere);
+
+                // Glow effect
+                const glowGeometry = new THREE.SphereGeometry(0.4, 32, 32);
+                const glowMaterial = new THREE.MeshBasicMaterial({
+                    color: 0x00d4ff,
+                    transparent: true,
+                    opacity: 0.3,
+                    side: THREE.BackSide
+                });
+                const glowSphere = new THREE.Mesh(glowGeometry, glowMaterial);
+                group.add(glowSphere);
+
+                // Rings
+                const ringColors = [0xff00ff, 0x00ff00, 0xffff00];
+                const rings = ringColors.map((color, i) => {
+                    const ringGeometry = new THREE.TorusGeometry(0.35, 0.02, 16, 100);
+                    const ringMaterial = new THREE.MeshBasicMaterial({ color });
+                    const ring = new THREE.Mesh(ringGeometry, ringMaterial);
+                    ring.rotation.x = Math.PI / 2 + i * 0.3;
+                    ring.rotation.y = i * 0.5;
+                    group.add(ring);
+                    return ring;
+                });
+
+                // State vector arrow
+                const arrowDir = new THREE.Vector3(0, 1, 0);
+                const arrowOrigin = new THREE.Vector3(0, 0, 0);
+                const arrow = new THREE.ArrowHelper(arrowDir, arrowOrigin, 0.6, 0xffffff, 0.15, 0.1);
+                group.add(arrow);
+
+                return {
+                    group,
+                    sphere,
+                    glowSphere,
+                    rings,
+                    arrow,
+                    alpha: { re: 1 / Math.sqrt(2), im: 0 },
+                    beta: { re: 1 / Math.sqrt(2), im: 0 },
+                    measured: false,
+                    entangled: false
+                };
+            }
+
+            addInitialQubits() {
+                for (let i = 0; i < 3; i++) {
+                    this.addQubit();
+                }
+            }
+
+            addQubit() {
+                const qubit = this.createQubit();
+                
+                // Arrange in circle
+                const angle = (this.qubits.length * 2 * Math.PI) / 8;
+                const radius = 2;
+                qubit.group.position.x = Math.cos(angle) * radius;
+                qubit.group.position.y = 1.6; // Eye level
+                qubit.group.position.z = Math.sin(angle) * radius - 2;
+                
+                this.scene.add(qubit.group);
+                this.qubits.push(qubit);
+                
+                this.updateInfoPanel();
+                console.log(`Qubit ${this.qubits.length} added`);
+            }
+
+            selectQubit(index) {
+                // Deselect previous
+                if (this.selectedQubit !== null) {
+                    this.qubits[this.selectedQubit].sphere.material.emissiveIntensity = 0.5;
+                }
+                
+                // Select new
+                this.selectedQubit = index;
+                this.qubits[index].sphere.material.emissiveIntensity = 1.0;
+                
+                // Pulse animation
+                const qubit = this.qubits[index];
+                const originalScale = qubit.group.scale.clone();
+                qubit.group.scale.multiplyScalar(1.2);
+                setTimeout(() => {
+                    qubit.group.scale.copy(originalScale);
+                }, 200);
+                
+                this.updateInfoPanel();
+            }
+
+            applyRandomGate(qubitIndex) {
+                const gates = ['H', 'X', 'Y', 'Z'];
+                const gate = gates[Math.floor(Math.random() * gates.length)];
+                this.applyGate(gate, qubitIndex);
+            }
+
+            applyGate(gateName, qubitIndex) {
+                const q = this.qubits[qubitIndex];
+                
+                const gates = {
+                    'H': (alpha, beta) => ({
+                        alpha: { 
+                            re: (alpha.re + beta.re) / Math.sqrt(2), 
+                            im: (alpha.im + beta.im) / Math.sqrt(2) 
+                        },
+                        beta: { 
+                            re: (alpha.re - beta.re) / Math.sqrt(2), 
+                            im: (alpha.im - beta.im) / Math.sqrt(2) 
+                        }
+                    }),
+                    'X': (alpha, beta) => ({ alpha: beta, beta: alpha }),
+                    'Y': (alpha, beta) => ({
+                        alpha: { re: -beta.im, im: beta.re },
+                        beta: { re: alpha.im, im: -alpha.re }
+                    }),
+                    'Z': (alpha, beta) => ({
+                        alpha: alpha,
+                        beta: { re: -beta.re, im: -beta.im }
+                    })
+                };
+
+                const result = gates[gateName](q.alpha, q.beta);
+                q.alpha = result.alpha;
+                q.beta = result.beta;
+
+                // Visual feedback
+                q.sphere.material.color.setHex(0x00ff00);
+                setTimeout(() => {
+                    q.sphere.material.color.setHex(0x00d4ff);
+                }, 300);
+
+                console.log(`${gateName} gate applied to qubit ${qubitIndex + 1}`);
+            }
+
+            setupKeyboardControls() {
+                document.addEventListener('keydown', (e) => {
+                    const key = e.key.toLowerCase();
+                    const targetQubit = this.selectedQubit !== null ? this.selectedQubit : 0;
+
+                    switch(key) {
+                        case 'h': this.applyGate('H', targetQubit); break;
+                        case 'x': this.applyGate('X', targetQubit); break;
+                        case 'y': this.applyGate('Y', targetQubit); break;
+                        case 'z': this.applyGate('Z', targetQubit); break;
+                        case 'a': this.addQubit(); break;
+                        case 'm': this.measureAll(); break;
+                        case 'r': this.resetAll(); break;
+                    }
+                });
+            }
+
+            measureAll() {
+                this.qubits.forEach((q, i) => {
+                    const prob0 = q.alpha.re ** 2 + q.alpha.im ** 2;
+                    const result = Math.random() < prob0 ? 0 : 1;
+                    
+                    q.measured = true;
+                    q.sphere.material.color.setHex(result === 0 ? 0xff3333 : 0x3333ff);
+                    
+                    console.log(`Qubit ${i + 1} measured: |${result}⟩`);
+                });
+            }
+
+            resetAll() {
+                this.qubits.forEach(q => {
+                    q.alpha = { re: 1 / Math.sqrt(2), im: 0 };
+                    q.beta = { re: 1 / Math.sqrt(2), im: 0 };
+                    q.measured = false;
+                    q.sphere.material.color.setHex(0x00d4ff);
+                });
+                this.selectedQubit = null;
+                console.log('Circuit reset');
+            }
+
+            onWindowResize() {
+                this.camera.aspect = window.innerWidth / window.innerHeight;
+                this.camera.updateProjectionMatrix();
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+            }
+
+            animate() {
+                this.renderer.setAnimationLoop(() => this.render());
+            }
+
+            render() {
+                const time = Date.now() * 0.001;
+
+                // Animate qubits
+                this.qubits.forEach((q, i) => {
+                    q.group.rotation.y = time * 0.5 + i * 0.3;
+                    q.rings.forEach((ring, j) => {
+                        ring.rotation.z = time * (1 + j * 0.3);
+                    });
+
+                    // Pulsate
+                    const scale = 1 + Math.sin(time * 2 + i) * 0.05;
+                    q.glowSphere.scale.set(scale, scale, scale);
+                });
+
+                this.renderer.render(this.scene, this.camera);
+            }
+        }
+
+        // Initialize
+        window.onload = () => {
+            const app = new QuantumVRSimulator();
+            window.app = app; // For debugging
+        };
+    </script>
+</body>
+</html>
